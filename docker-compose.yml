@@ -1,0 +1,40 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg19
+    container_name: secondbrain-postgres
+    restart: unless-stopped
+    # Postgres stops with SIGINT (fast shutdown); give it time to flush before being killed.
+    stop_grace_period: 30s
+    environment:
+      POSTGRES_USER: secondbrain
+      POSTGRES_PASSWORD: secondbrain
+      POSTGRES_DB: secondbrain
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      # Postgres 18+ images keep data in /var/lib/postgresql/<major>/docker, so mount the parent.
+      # A future major upgrade (pg_upgrade) can then see old and new data side by side.
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U secondbrain -d secondbrain"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  bot:
+    build: .
+    container_name: secondbrain-bot
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # TELEGRAM_BOT_TOKEN comes from .env (never baked into the image).
+    env_file:
+      - .env
+    environment:
+      # Inside Docker the database is reached by service name, not 127.0.0.1.
+      # This overrides any DATABASE_DSN in .env (that one is for `go run` on the host).
+      DATABASE_DSN: "host=postgres user=secondbrain password=secondbrain dbname=secondbrain port=5432 sslmode=disable TimeZone=Asia/Tashkent"
+
+volumes:
+  pgdata:

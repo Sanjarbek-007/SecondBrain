@@ -1,0 +1,9 @@
+.git
+.env
+.env.*
+!.env.example
+bot
+CLAUDE.md
+README.md
+docker-compose.yml
+Dockerfile

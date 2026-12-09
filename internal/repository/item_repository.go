@@ -53,6 +53,21 @@ func (r *ItemRepository) CountByUser(userID int64) (count int64, err error) {
 	return count, nil
 }
 
+// GetByUser returns one item, only if it belongs to userID.
+// Another user's item ID gives gorm.ErrRecordNotFound, the same as an ID that does not exist.
+func (r *ItemRepository) GetByUser(userID int64, itemID uint) (item model.Item, err error) {
+	err = r.db.
+		Scopes(ByUser(userID)).
+		Where("id = ?", itemID).
+		Take(&item).Error
+	if err != nil {
+		err = fmt.Errorf("get item: %w", err)
+		return item, err
+	}
+
+	return item, nil
+}
+
 // ByUser is a GORM scope: every query must be limited to one user,
 // so one person can never see another person's items.
 func ByUser(userID int64) func(db *gorm.DB) *gorm.DB {

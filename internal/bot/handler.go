@@ -1,9 +1,12 @@
 package bot
 
 import (
+	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
@@ -13,6 +16,9 @@ import (
 )
 
 var urlRegexp = regexp.MustCompile(`https?://[^\s]+`)
+
+// Telegram allows at most 1024 characters in a photo/voice/document caption.
+const maxCaptionRunes = 1024
 
 type Handler struct {
 	api     *tgbotapi.BotAPI
@@ -112,7 +118,7 @@ func (h *Handler) handleMessage(msg *tgbotapi.Message) {
 func (h *Handler) handleCommand(msg *tgbotapi.Message) {
 	switch msg.Command() {
 	case "start":
-		h.reply(msg.Chat.ID, 0, "Send me anything you want to remember: text, links, voice messages, photos or files.\n\n/list - last 5 saved items\n/count - how many items you saved")
+		h.reply(msg.Chat.ID, 0, "Send me anything you want to remember: text, links, voice messages, photos or files.\n\n/list - last 5 saved items\n/get <id> - send a saved item back, e.g. /get 5\n/count - how many items you saved")
 
 	case "count":
 		count, err := h.service.Count(msg.From.ID)
@@ -136,7 +142,7 @@ func (h *Handler) handleCommand(msg *tgbotapi.Message) {
 		}
 
 		var sb strings.Builder
-		for i, item := range items {
+		for _, item := range items {
 			preview := item.Text
 			if item.URL != "" {
 				preview = item.URL
@@ -147,12 +153,82 @@ func (h *Handler) handleCommand(msg *tgbotapi.Message) {
 			if len([]rune(preview)) > 80 {
 				preview = string([]rune(preview)[:80]) + "..."
 			}
-			sb.WriteString(fmt.Sprintf("%d. [%s] %s\n", i+1, item.Type, preview))
+			// The real item ID, not the position in the list, so it stays the same for /get.
+			sb.WriteString(fmt.Sprintf("#%d [%s] %s\n", item.ID, item.Type, preview))
 		}
+		sb.WriteString("\nSend /get <id> to open one, e.g. /get ")
+		sb.WriteString(strconv.FormatUint(uint64(items[0].ID), 10))
 		h.reply(msg.Chat.ID, 0, sb.String())
+
+	case "get":
+		h.handleGet(msg)
 
 	default:
 		h.reply(msg.Chat.ID, 0, "Unknown command.")
+	}
+}
+
+// handleGet sends a saved item back to the user: photos as photos, files as files,
+// voice as voice, text and links as text. Files are sent by their stored file_id,
+// so this works even if the user deleted the original message.
+func (h *Handler) handleGet(msg *tgbotapi.Message) {
+	arg := strings.TrimPrefix(strings.TrimSpace(msg.CommandArguments()), "#")
+	itemID, err := strconv.ParseUint(arg, 10, 32)
+	if err != nil || itemID == 0 {
+		h.reply(msg.Chat.ID, 0, "Send the item number, e.g. /get 5. Use /list to see numbers.")
+		return
+	}
+
+	item, err := h.service.Get(msg.From.ID, uint(itemID))
+	if errors.Is(err, service.ErrItemNotFound) {
+		h.reply(msg.Chat.ID, 0, fmt.Sprintf("Item #%d not found.", itemID))
+		return
+	}
+	if err != nil {
+		log.Printf("get item failed: user=%d item=%d err=%v", msg.From.ID, itemID, err)
+		h.reply(msg.Chat.ID, 0, "Something went wrong.")
+		return
+	}
+
+	caption := item.Text
+	if len([]rune(caption)) > maxCaptionRunes {
+		caption = string([]rune(caption)[:maxCaptionRunes-3]) + "..."
+	}
+
+	var toSend tgbotapi.Chattable
+	switch item.Type {
+	case model.ItemTypePhoto:
+		photo := tgbotapi.NewPhoto(msg.Chat.ID, tgbotapi.FileID(item.FileID))
+		photo.Caption = caption
+		toSend = photo
+
+	case model.ItemTypeVoice:
+		voice := tgbotapi.NewVoice(msg.Chat.ID, tgbotapi.FileID(item.FileID))
+		voice.Caption = caption
+		toSend = voice
+
+	case model.ItemTypeDocument:
+		document := tgbotapi.NewDocument(msg.Chat.ID, tgbotapi.FileID(item.FileID))
+		document.Caption = caption
+		toSend = document
+
+	default:
+		// Text and links: the saved text already contains the link; fall back to the URL.
+		text := item.Text
+		if text == "" {
+			text = item.URL
+		}
+		if text == "" {
+			text = "(empty)"
+		}
+		toSend = tgbotapi.NewMessage(msg.Chat.ID, text)
+	}
+
+	_, err = h.api.Send(toSend)
+	if err != nil {
+		log.Printf("send item failed: user=%d item=%d err=%v", msg.From.ID, itemID, stripURL(err))
+		h.reply(msg.Chat.ID, 0, "Could not send this item. The file may no longer be available on Telegram.")
+		return
 	}
 }
 
@@ -163,6 +239,17 @@ func (h *Handler) reply(chatID int64, replyToMessageID int, text string) {
 
 	_, err := h.api.Send(m)
 	if err != nil {
-		log.Printf("send message failed: chat=%d err=%v", chatID, err)
+		log.Printf("send message failed: chat=%d err=%v", chatID, stripURL(err))
 	}
+}
+
+// stripURL removes the request URL from network errors before logging.
+// Bot API URLs contain the bot token (https://api.telegram.org/bot<TOKEN>/...).
+func stripURL(err error) (cleaned error) {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return urlErr.Err
+	}
+
+	return err
 }

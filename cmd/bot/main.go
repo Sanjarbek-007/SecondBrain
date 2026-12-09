@@ -17,6 +17,7 @@ import (
 	"secondbrain/internal/config"
 	"secondbrain/internal/fetcher"
 	"secondbrain/internal/model"
+	"secondbrain/internal/provider/httpembedder"
 	"secondbrain/internal/repository"
 	"secondbrain/internal/service"
 	"secondbrain/internal/worker"
@@ -47,6 +48,19 @@ func main() {
 		log.Fatalf("migrate: %v", err)
 	}
 
+	// AutoMigrate does not change an existing column's type, so fix the dimension explicitly.
+	// It is a no-op when the column is already vector(1024); HNSW needs a fixed dimension.
+	err = db.Exec("ALTER TABLE chunks ALTER COLUMN embedding TYPE vector(1024)").Error
+	if err != nil {
+		log.Fatalf("set embedding dimension: %v", err)
+	}
+
+	// HNSW index for cosine-distance search over chunk vectors (bge-m3 vectors are normalized).
+	err = db.Exec("CREATE INDEX IF NOT EXISTS chunks_embedding_hnsw_idx ON chunks USING hnsw (embedding vector_cosine_ops)").Error
+	if err != nil {
+		log.Fatalf("create vector index: %v", err)
+	}
+
 	api, err := tgbotapi.NewBotAPI(cfg.TelegramToken)
 	if err != nil {
 		// Network errors from the Bot API contain the request URL, which contains the token.
@@ -62,9 +76,18 @@ func main() {
 	itemService := service.NewItemService(itemRepository)
 	handler := bot.NewHandler(api, itemService)
 
-	// No AI providers are configured yet: the worker fetches link pages, reads text documents
-	// and creates chunks; transcription, OCR, summaries and embeddings are skipped.
-	itemWorker := worker.New(itemRepository, fetcher.New(), api, worker.Providers{})
+	// Providers left nil are skipped by the worker. Transcription, OCR and summaries are not chosen yet.
+	var providers worker.Providers
+	if cfg.EmbedderURL != "" {
+		var embedder *httpembedder.Embedder
+		embedder, err = httpembedder.New(cfg.EmbedderURL, cfg.EmbedderAPIKey, cfg.HFToken)
+		if err != nil {
+			log.Fatalf("embedder: %v", err)
+		}
+		providers.Embedder = embedder
+	}
+
+	itemWorker := worker.New(itemRepository, fetcher.New(), api, providers)
 
 	var wg sync.WaitGroup
 	wg.Add(1)

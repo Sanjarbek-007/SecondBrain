@@ -1,11 +1,18 @@
 package service
 
 import (
+	"errors"
 	"fmt"
+
+	"gorm.io/gorm"
 
 	"secondbrain/internal/model"
 	"secondbrain/internal/repository"
 )
+
+// ErrItemNotFound means the item does not exist or belongs to another user.
+// Both cases look the same to the caller on purpose, so IDs cannot be probed.
+var ErrItemNotFound = errors.New("item not found")
 
 type ItemService struct {
 	repo *repository.ItemRepository
@@ -80,4 +87,17 @@ func (s *ItemService) Count(userID int64) (count int64, err error) {
 	}
 
 	return count, nil
+}
+
+func (s *ItemService) Get(userID int64, itemID uint) (item model.Item, err error) {
+	item, err = s.repo.GetByUser(userID, itemID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		err = ErrItemNotFound
+		return item, err
+	}
+	if err != nil {
+		return item, err
+	}
+
+	return item, nil
 }

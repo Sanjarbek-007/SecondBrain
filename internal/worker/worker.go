@@ -27,7 +27,7 @@ const (
 	pollInterval   = 3 * time.Second
 	batchSize      = 10
 	maxAttempts    = 5
-	itemTimeout    = 3 * time.Minute
+	itemTimeout    = 10 * time.Minute // a long document embedded on a 2-CPU Space can take minutes; must stay below staleAfter
 	staleAfter     = 15 * time.Minute // a processing item older than this is treated as crashed and re-claimed
 	retryBaseDelay = time.Minute
 	retryMaxDelay  = time.Hour

@@ -9,7 +9,7 @@ import (
 // Chunk is a piece of an item's text, the unit we search over.
 // UserID is copied from the item so search can filter by user without a join.
 //
-// Embedding is 1024-dimensional to match BAAI/bge-m3 (httpembedder.Dimension).
+// Embedding is 1024-dimensional to match BAAI/bge-m3 (spaceai.Dimension).
 // Vectors are normalized, so search uses cosine distance with the HNSW index created in main.go.
 // Changing the model to one with another dimension means re-embedding every chunk.
 type Chunk struct {

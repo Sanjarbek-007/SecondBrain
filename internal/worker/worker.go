@@ -107,7 +107,7 @@ func (w *Worker) runBatch(ctx context.Context) (claimed int, err error) {
 
 // handleItem processes one item and records the outcome: processed, retry later, or failed.
 func (w *Worker) handleItem(ctx context.Context, item model.Item) {
-	// Use a fresh context for writing the outcome, so it is saved even if ctx is cancelled mid-item.
+	// Writes use their own context, so the outcome is saved even if ctx is cancelled mid-item.
 	saveCtx, cancelSave := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancelSave()
 
@@ -124,6 +124,11 @@ func (w *Worker) handleItem(ctx context.Context, item model.Item) {
 	itemCtx, cancel := context.WithTimeout(ctx, itemTimeout)
 	result, err := w.process(itemCtx, item)
 	cancel()
+
+	// Start the save timeout only now: processing can take minutes (summaries, transcription),
+	// and a timeout started before it would already be used up.
+	saveCtx, cancelSave = context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancelSave()
 
 	if err == nil {
 		err = w.repo.SaveProcessed(saveCtx, item.ID, result)

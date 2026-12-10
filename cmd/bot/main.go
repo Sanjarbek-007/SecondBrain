@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/url"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -17,7 +19,7 @@ import (
 	"secondbrain/internal/config"
 	"secondbrain/internal/fetcher"
 	"secondbrain/internal/model"
-	"secondbrain/internal/provider/httpembedder"
+	"secondbrain/internal/provider/spaceai"
 	"secondbrain/internal/repository"
 	"secondbrain/internal/service"
 	"secondbrain/internal/worker"
@@ -61,6 +63,12 @@ func main() {
 		log.Fatalf("create vector index: %v", err)
 	}
 
+	// The library logs failed polls with the full Bot API URL, which contains the token.
+	err = tgbotapi.SetLogger(tokenRedactingLogger{token: cfg.TelegramToken})
+	if err != nil {
+		log.Fatalf("telegram logger: %v", err)
+	}
+
 	api, err := tgbotapi.NewBotAPI(cfg.TelegramToken)
 	if err != nil {
 		// Network errors from the Bot API contain the request URL, which contains the token.
@@ -76,15 +84,16 @@ func main() {
 	itemService := service.NewItemService(itemRepository)
 	handler := bot.NewHandler(api, itemService)
 
-	// Providers left nil are skipped by the worker. Transcription, OCR and summaries are not chosen yet.
+	// All AI runs on our Hugging Face Space (deploy/hf-embedder). Without AI_SPACE_URL every
+	// provider stays nil and the worker skips those steps (chunks are still saved, without vectors).
 	var providers worker.Providers
-	if cfg.EmbedderURL != "" {
-		var embedder *httpembedder.Embedder
-		embedder, err = httpembedder.New(cfg.EmbedderURL, cfg.EmbedderAPIKey, cfg.HFToken)
+	if cfg.AISpaceURL != "" {
+		var space *spaceai.Client
+		space, err = spaceai.New(cfg.AISpaceURL, cfg.AISpaceAPIKey, cfg.HFToken)
 		if err != nil {
-			log.Fatalf("embedder: %v", err)
+			log.Fatalf("ai space: %v", err)
 		}
-		providers.Embedder = embedder
+		providers = worker.Providers{Transcriber: space, OCR: space, Summarizer: space, Embedder: space}
 	}
 
 	itemWorker := worker.New(itemRepository, fetcher.New(), api, providers)
@@ -106,4 +115,18 @@ func main() {
 	handler.Run()
 	stop()
 	wg.Wait()
+}
+
+// tokenRedactingLogger is the telegram-bot-api logger. It replaces the bot token with
+// "<token>" before writing, because the library's own log lines include request URLs.
+type tokenRedactingLogger struct {
+	token string
+}
+
+func (l tokenRedactingLogger) Println(v ...interface{}) {
+	log.Print(strings.ReplaceAll(fmt.Sprintln(v...), l.token, "<token>"))
+}
+
+func (l tokenRedactingLogger) Printf(format string, v ...interface{}) {
+	log.Print(strings.ReplaceAll(fmt.Sprintf(format, v...), l.token, "<token>"))
 }
